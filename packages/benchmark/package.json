@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "tsgo": "tsgo -b",
+    "tsc": "tsc -b",
     "bench": "node src/run.ts",
     "compare": "node src/compare.ts"
   },

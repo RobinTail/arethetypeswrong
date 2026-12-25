@@ -37,11 +37,11 @@
     "access": "public"
   },
   "scripts": {
-    "tsgo": "tsgo -b",
+    "tsc": "tsc -b",
     "local:install": "npm install -g .",
     "local:uninstall": "npm uninstall -g @arethetypeswrong/cli",
-    "test": "tsgo -b test && node --test \"test/dist/**/*.test.js\"",
-    "prepack": "pnpm tsgo"
+    "test": "tsc -b test && node --test \"test/dist/**/*.test.js\"",
+    "prepack": "pnpm tsc"
   },
   "type": "module",
   "devDependencies": {

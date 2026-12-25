@@ -5,7 +5,7 @@ Benchmark harness for `@arethetypeswrong/core`'s `checkPackage` against a pinned
 ## Usage
 
 ```sh
-pnpm tsgo                                                        # from repo root, builds core/dist
+pnpm tsc                                                         # from repo root, builds core/dist
 cd packages/benchmark
 node src/run.ts --label <name>                                   # writes results/<name>.json
 node src/compare.ts results/<before>.json [results/<after>.json]

@@ -18,10 +18,10 @@
     "access": "public"
   },
   "scripts": {
-    "tsgo": "tsgo",
-    "test": "tsgo -b test && node --test \"test/dist/**/*.test.js\"",
+    "tsc": "tsc",
+    "test": "tsc -b test && node --test \"test/dist/**/*.test.js\"",
     "snapshot": "node scripts/createSnapshotFixture.js",
-    "prepack": "pnpm tsgo"
+    "prepack": "pnpm tsc"
   },
   "type": "module",
   "imports": {
