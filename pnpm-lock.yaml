@@ -67,9 +67,6 @@ importers:
       '@types/semver':
         specifier: ^7.5.3
         version: 7.5.3
-      ts-expose-internals:
-        specifier: 5.6.1-rc
-        version: 5.6.1-rc
 
   packages/core:
     dependencies:
@@ -92,8 +89,8 @@ importers:
         specifier: ^7.5.4
         version: 7.5.4
       typescript:
-        specifier: 5.6.1-rc
-        version: 5.6.1-rc
+        specifier: 7.1.2
+        version: 7.1.2
       validate-npm-package-name:
         specifier: ^5.0.0
         version: 5.0.0
@@ -107,9 +104,6 @@ importers:
       '@types/validate-npm-package-name':
         specifier: ^4.0.0
         version: 4.0.0
-      ts-expose-internals:
-        specifier: 5.6.1-rc
-        version: 5.6.1-rc
 
   packages/web:
     dependencies:
@@ -129,8 +123,8 @@ importers:
         specifier: ^0.2.0
         version: 0.2.0
       typescript:
-        specifier: 5.6.1-rc
-        version: 5.6.1-rc
+        specifier: 7.1.2
+        version: 7.1.2
     devDependencies:
       '@types/marked':
         specifier: ^5.0.0
@@ -1384,14 +1378,6 @@ packages:
     resolution: {integrity: sha512-65P7iz6X5yEr1cwcgvQxbbIw7Uk3gOy5dIdtZ4rDveLqhrdJP+Li/Hx6tyK0NEb+2GCyneCMJiGqrADCSNk8sQ==}
     engines: {node: '>=8.0'}
 
-  ts-expose-internals@5.6.1-rc:
-    resolution: {integrity: sha512-oniL1xnqHuXgMVW3LzErbpAANor2jkhZh3qmD+a04dagAek9EfmDjtQgaIvmRd+X+SWWe6wgxZGPqIqsFZzYpw==}
-
-  typescript@5.6.1-rc:
-    resolution: {integrity: sha512-E3b2+1zEFu84jB0YQi9BORDjz9+jGbwwy1Zi3G0LUNw7a7cePUrHMRNy8aPh53nXpkFGVHSxIZo5vKTfYaFiBQ==}
-    engines: {node: '>=14.17'}
-    hasBin: true
-
   typescript@7.1.2:
     resolution: {integrity: sha512-cdQgy9zeZD9/O33DgeCRmRCC2Krndfwy28I/iE3smiIe94nXIxVHOHTWDa/uVFOXVjsUlc6IWAgtn7cGAVIEog==}
     engines: {node: '>=16.20.0'}
@@ -2530,10 +2516,6 @@ snapshots:
   to-regex-range@5.0.1:
     dependencies:
       is-number: 7.0.0
-
-  ts-expose-internals@5.6.1-rc: {}
-
-  typescript@5.6.1-rc: {}
 
   typescript@7.1.2:
     optionalDependencies:
