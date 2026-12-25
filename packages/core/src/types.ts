@@ -1,4 +1,4 @@
-import type ts from "typescript";
+import type { ModuleKind as TSModuleKind, ResolutionMode } from "typescript/sync";
 
 export type ResolutionKind = "node10" | "node16-cjs" | "node16-esm" | "bundler";
 export type ResolutionOption = "node10" | "node16" | "bundler";
@@ -81,7 +81,7 @@ export interface ProgramInfo {
 
 export type ModuleKindReason = "extension" | "type" | "no:type";
 export interface ModuleKind {
-  detectedKind: ts.ModuleKind.ESNext | ts.ModuleKind.CommonJS;
+  detectedKind: TSModuleKind.ESNext | TSModuleKind.CommonJS;
   detectedReason: ModuleKindReason;
   reasonFileName: string;
 }
@@ -149,13 +149,13 @@ export interface InternalResolutionErrorProblem extends FileTextRangeProblem {
   kind: "InternalResolutionError";
   resolutionOption: ResolutionOption;
   moduleSpecifier: string;
-  resolutionMode: ts.ResolutionMode;
+  resolutionMode: ResolutionMode;
   trace: string[];
 }
 
 export interface UnexpectedModuleSyntaxProblem extends FileTextRangeProblem {
   kind: "UnexpectedModuleSyntax";
-  syntax: ts.ModuleKind.ESNext | ts.ModuleKind.CommonJS;
+  syntax: TSModuleKind.ESNext | TSModuleKind.CommonJS;
   moduleKind: ModuleKind;
 }
 

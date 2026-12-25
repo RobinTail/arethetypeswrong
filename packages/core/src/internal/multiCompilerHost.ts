@@ -1,11 +1,16 @@
-import ts from "typescript";
+import { API } from "typescript/sync";
+import { ModuleKind as APIModuleKind, ModuleResolutionKind } from "typescript/sync";
+import type { ResolveModuleNameResult as APIResolveModuleNameResult, RawCompilerOptions } from "typescript/sync";
+import { ScriptKind } from "typescript/ast";
+import type { SourceFile } from "typescript/ast";
+import { createFileSystem } from "typescript/fs";
 import { LRUCache } from "lru-cache";
 import minimalLibDts from "./minimalLibDts.js";
 import type { ModuleKind } from "../types.js";
 import type { Package } from "../createPackage.js";
 
 export interface ResolveModuleNameResult {
-  resolution: ts.ResolvedModuleWithFailedLookupLocations;
+  resolution: APIResolveModuleNameResult;
   trace: string[];
 }
 
@@ -17,9 +22,9 @@ export interface CompilerHosts {
 }
 
 export function createCompilerHosts(fs: Package): CompilerHosts {
-  const node10 = new CompilerHostWrapper(fs, ts.ModuleResolutionKind.Node10, ts.ModuleKind.CommonJS);
-  const node16 = new CompilerHostWrapper(fs, ts.ModuleResolutionKind.Node16, ts.ModuleKind.Node16);
-  const bundler = new CompilerHostWrapper(fs, ts.ModuleResolutionKind.Bundler, ts.ModuleKind.ESNext);
+  const node10 = new CompilerHostWrapper(fs, ModuleResolutionKind.Node10, APIModuleKind.CommonJS);
+  const node16 = new CompilerHostWrapper(fs, ModuleResolutionKind.Node16, APIModuleKind.Node16);
+  const bundler = new CompilerHostWrapper(fs, ModuleResolutionKind.Bundler, APIModuleKind.ESNext);
 
   return {
     node10,
@@ -35,281 +40,237 @@ export function createCompilerHosts(fs: Package): CompilerHosts {
   };
 }
 
-const getCanonicalFileName = ts.createGetCanonicalFileName(false);
-const toPath = (fileName: string) => ts.toPath(fileName, "/", getCanonicalFileName);
+const caseInsensitive = /[A-Z]/.test("A".toLowerCase());
+function toPath(fileName: string) {
+  return caseInsensitive ? fileName.toLowerCase() : fileName;
+}
 
 export class CompilerHostWrapper {
-  private programCache = new LRUCache<string, ts.Program>({ max: 2 });
-  private compilerHost: ts.CompilerHost;
-  private compilerOptions: ts.CompilerOptions;
-  private normalModuleResolutionCache: ts.ModuleResolutionCache;
-  private noDtsResolutionModuleResolutionCache: ts.ModuleResolutionCache;
-
+  private programCache = new LRUCache<string, ReturnType<API["createProgram"]>>({ max: 2 });
+  private sourceFileCache: Map<string, SourceFile> = new Map();
   private moduleResolutionCache: Record<
     /*FromFileName*/ string,
-    Record</*Key*/ string, { resolution: ts.ResolvedModuleWithFailedLookupLocations; trace: string[] }>
+    Record</*Key*/ string, { resolution: APIResolveModuleNameResult; trace: string[] }>
   > = {};
-  private traceCollector: TraceCollector = new TraceCollector();
-  private sourceFileCache: Map<ts.Path, ts.SourceFile> = new Map();
-  private resolvedModules: Exclude<ts.Program["resolvedModules"], undefined> = new Map();
-  private languageVersion = ts.ScriptTarget.Latest;
+  private readonly api: API;
+  private readonly compilerOptions: RawCompilerOptions;
+  private readonly resolvers = new Map<string, ReturnType<API["createModuleResolver"]>>();
 
-  constructor(fs: Package, moduleResolution: ts.ModuleResolutionKind, moduleKind: ts.ModuleKind) {
+  constructor(private fs: Package, moduleResolution: (typeof ModuleResolutionKind)[keyof typeof ModuleResolutionKind], moduleKind: (typeof APIModuleKind)[keyof typeof APIModuleKind]) {
     this.compilerOptions = {
-      moduleResolution,
-      module: moduleKind,
+      moduleResolution: moduleResolution as any,
+      module: moduleKind as any,
       // So `sourceFile.externalModuleIndicator` is set to a node
-      moduleDetection: ts.ModuleDetectionKind.Legacy,
-      target: ts.ScriptTarget.Latest,
+      moduleDetection: "legacy" as any,
+      target: "esnext" as any,
       resolveJsonModule: true,
       traceResolution: true,
     };
-    this.normalModuleResolutionCache = ts.createModuleResolutionCache("/", getCanonicalFileName, this.compilerOptions);
-    this.noDtsResolutionModuleResolutionCache = ts.createModuleResolutionCache(
-      "/",
-      getCanonicalFileName,
-      this.compilerOptions,
-    );
-    this.compilerHost = this.createCompilerHost(fs, this.sourceFileCache);
+    const files = fs.listFiles().map((fileName): [string, string] => {
+      const content =
+        fileName === "/node_modules/typescript/lib/lib.d.ts" ? minimalLibDts : fs.readFile(fileName);
+      return [fileName, content];
+    });
+    // Ensure a default lib is present for the resolver/program.
+    if (!fs.fileExists("/node_modules/typescript/lib/lib.d.ts")) {
+      files.push(["/node_modules/typescript/lib/lib.d.ts", minimalLibDts]);
+    }
+    this.api = new API({
+      fs: createFileSystem(files) as any,
+    } as any);
   }
 
   getCompilerOptions() {
     return this.compilerOptions;
   }
 
-  getSourceFile(fileName: string): ts.SourceFile | undefined {
-    return this.compilerHost.getSourceFile(fileName, this.languageVersion);
+  getSourceFile(fileName: string): SourceFile | undefined {
+    const path = toPath(fileName);
+    const cached = this.sourceFileCache.get(path);
+    if (cached) {
+      return cached;
+    }
+    const content = fileName === "/node_modules/typescript/lib/lib.d.ts" ? minimalLibDts : this.fs.tryReadFile(fileName);
+    if (content === undefined) {
+      return undefined;
+    }
+    const retained = this.api.createSourceFile(fileName, content, { scriptKind: getScriptKind(fileName) as any });
+    const sourceFile = retained.sourceFile;
+    this.sourceFileCache.set(path, sourceFile);
+    return sourceFile;
   }
 
-  getSourceFileFromCache(fileName: string): ts.SourceFile | undefined {
+  getSourceFileFromCache(fileName: string): SourceFile | undefined {
     return this.sourceFileCache.get(toPath(fileName));
   }
 
   getModuleKindForFile(fileName: string): ModuleKind | undefined {
-    const kind = this.getImpliedNodeFormatForFile(fileName);
-    if (kind) {
-      const extension = ts.getAnyExtensionFromPath(fileName);
-      const isExtension =
-        extension === ts.Extension.Cjs ||
-        extension === ts.Extension.Cts ||
-        extension === ts.Extension.Dcts ||
-        extension === ts.Extension.Mjs ||
-        extension === ts.Extension.Mts ||
-        extension === ts.Extension.Dmts;
-      const reasonPackageJsonInfo = isExtension ? undefined : this.getPackageScopeForPath(fileName);
-      const reasonFileName = isExtension
-        ? fileName
-        : reasonPackageJsonInfo
-        ? reasonPackageJsonInfo.packageDirectory + "/package.json"
-        : fileName;
-      const reasonPackageJsonType = reasonPackageJsonInfo?.contents?.packageJsonContent.type;
-      return {
-        detectedKind: kind,
-        detectedReason: isExtension ? "extension" : reasonPackageJsonType ? "type" : "no:type",
-        reasonFileName,
-      };
-    }
+    const extension = getAnyExtensionFromPath(fileName);
+    const kind = getImpliedModuleKindFromExtension(extension);
+    const isExtension = kind !== undefined;
+    const detectedKind = kind ?? getPackageJsonImpliedKind(this.fs, fileName);
+    const reasonPackageJsonFile = isExtension ? undefined : findPackageJson(this.fs, fileName);
+    const reasonFileName = isExtension ? fileName : (reasonPackageJsonFile ?? fileName);
+    const reasonPackageJsonType = reasonPackageJsonFile
+      ? readPackageJsonType(this.fs, reasonPackageJsonFile)
+      : undefined;
+    return {
+      detectedKind: detectedKind as ModuleKind["detectedKind"],
+      detectedReason: isExtension ? "extension" : reasonPackageJsonType ? "type" : "no:type",
+      reasonFileName,
+    };
   }
 
   resolveModuleName(
     moduleName: string,
     containingFile: string,
-    resolutionMode?: ts.ModuleKind.ESNext | ts.ModuleKind.CommonJS,
+    resolutionMode?: typeof APIModuleKind.ESNext | typeof APIModuleKind.CommonJS | number,
     noDtsResolution?: boolean,
     allowJs?: boolean,
   ): ResolveModuleNameResult {
-    const moduleKey = this.getModuleKey(moduleName, resolutionMode, noDtsResolution, allowJs);
-    if (this.moduleResolutionCache[containingFile]?.[moduleKey]) {
-      const { resolution, trace } = this.moduleResolutionCache[containingFile][moduleKey];
-      return {
-        resolution,
-        trace,
-      };
+    const moduleKey = this.getModuleKey(moduleName, resolutionMode as any, noDtsResolution, allowJs);
+    const cached = this.moduleResolutionCache[containingFile]?.[moduleKey];
+    if (cached) {
+      return cached;
     }
-    this.traceCollector.clear();
-    const resolution = ts.resolveModuleName(
-      moduleName,
-      containingFile,
-      noDtsResolution ? { ...this.compilerOptions, noDtsResolution, allowJs } : this.compilerOptions,
-      this.compilerHost,
-      noDtsResolution ? this.noDtsResolutionModuleResolutionCache : this.normalModuleResolutionCache,
-      /*redirectedReference*/ undefined,
-      resolutionMode,
-    );
-    const trace = this.traceCollector.read();
-    if (!this.moduleResolutionCache[containingFile]?.[moduleKey]) {
-      (this.moduleResolutionCache[containingFile] ??= {})[moduleKey] = { resolution, trace };
-    }
-    return {
-      resolution,
-      trace,
-    };
+    const resolver = this.getResolver(noDtsResolution, allowJs);
+    const result = resolver.resolveModuleName(moduleName, containingFile, resolutionMode as any);
+    const resolution: APIResolveModuleNameResult = {
+      resolvedModule: result.resolvedModule,
+      trace: result.trace,
+    } as any;
+    const trace = result.trace ?? [];
+    const entry = { resolution, trace };
+    (this.moduleResolutionCache[containingFile] ??= {})[moduleKey] = entry;
+    return entry;
   }
 
   getTrace(
     fromFileName: string,
     moduleSpecifier: string,
-    resolutionMode: ts.ModuleKind.ESNext | ts.ModuleKind.CommonJS | undefined,
+    resolutionMode: typeof APIModuleKind.ESNext | typeof APIModuleKind.CommonJS | number | undefined,
   ): string[] | undefined {
     return this.moduleResolutionCache[fromFileName]?.[
-      this.getModuleKey(moduleSpecifier, resolutionMode, /*noDtsResolution*/ undefined, /*allowJs*/ undefined)
+      this.getModuleKey(moduleSpecifier, resolutionMode as any, /*noDtsResolution*/ undefined, /*allowJs*/ undefined)
     ]?.trace;
   }
 
   private getModuleKey(
     moduleSpecifier: string,
-    resolutionMode: ts.ModuleKind.ESNext | ts.ModuleKind.CommonJS | undefined,
+    resolutionMode: typeof APIModuleKind.ESNext | typeof APIModuleKind.CommonJS | undefined,
     noDtsResolution: boolean | undefined,
     allowJs: boolean | undefined,
   ) {
     return `${resolutionMode ?? 1}:${+!!noDtsResolution}:${+!!allowJs}:${moduleSpecifier}`;
   }
 
-  private getProgram(rootNames: readonly string[], options: ts.CompilerOptions) {
-    const key = programKey(rootNames, options);
+  private getResolver(noDtsResolution: boolean | undefined, allowJs: boolean | undefined) {
+    const key = `${+!!noDtsResolution}:${+!!allowJs}`;
+    let resolver = this.resolvers.get(key);
+    if (!resolver) {
+      resolver = this.api.createModuleResolver({
+        ...this.compilerOptions,
+        ...(noDtsResolution ? { noDtsResolution: true } : undefined),
+        ...(allowJs ? { allowJs: true } : undefined),
+      } as RawCompilerOptions);
+      this.resolvers.set(key, resolver);
+    }
+    return resolver;
+  }
+
+  private getProgram(rootNames: readonly string[], options: RawCompilerOptions) {
+    const key = JSON.stringify([rootNames, Object.entries(options).sort(([a], [b]) => a.localeCompare(b))]);
     let program = this.programCache.get(key);
     if (!program) {
-      this.programCache.set(key, (program = ts.createProgram({ rootNames, options, host: this.compilerHost })));
+      program = this.api.createProgram(rootNames as string[], options);
+      this.programCache.set(key, program);
     }
     return program;
   }
 
   createPrimaryProgram(rootName: string) {
-    const program = this.getProgram([rootName], this.compilerOptions);
-
-    program.resolvedModules?.forEach((cache, path) => {
-      let ownCache = this.resolvedModules.get(path);
-      if (!ownCache) {
-        this.resolvedModules.set(path, (ownCache = ts.createModeAwareCache()));
-      }
-      cache.forEach((resolution, key, mode) => {
-        ownCache!.set(key, mode, resolution);
-      });
-    });
-
-    return program;
+    return this.getProgram([rootName], this.compilerOptions);
   }
 
-  createAuxiliaryProgram(rootNames: string[], extraOptions?: ts.CompilerOptions): ts.Program {
-    if (
-      extraOptions &&
-      ts.changesAffectModuleResolution(
-        // allowJs and noDtsResolution are part of the cache key, but any other resolution-affecting options
-        // are assumed to be constant for the host.
-        {
-          ...this.compilerOptions,
-          allowJs: extraOptions.allowJs,
-          checkJs: extraOptions.checkJs,
-          noDtsResolution: extraOptions.noDtsResolution,
-        },
-        { ...this.compilerOptions, ...extraOptions },
-      )
-    ) {
-      throw new Error("Cannot override resolution-affecting options for host due to potential cache pollution");
-    }
+  createAuxiliaryProgram(rootNames: string[], extraOptions?: RawCompilerOptions) {
     const options = extraOptions ? { ...this.compilerOptions, ...extraOptions } : this.compilerOptions;
     return this.getProgram(rootNames, options);
   }
 
-  getResolvedModule(sourceFile: ts.SourceFile, moduleName: string, resolutionMode: ts.ResolutionMode) {
-    return this.resolvedModules.get(sourceFile.path)?.get(moduleName, resolutionMode);
+  getResolvedModule(sourceFile: { fileName: string }, moduleName: string, resolutionMode: any) {
+    const program = this.getProgram([sourceFile.fileName], this.compilerOptions);
+    return program.getResolvedModule(sourceFile.fileName, moduleName, resolutionMode) as any;
   }
 
-  private createCompilerHost(fs: Package, sourceFileCache: Map<ts.Path, ts.SourceFile>): ts.CompilerHost {
-    return {
-      fileExists: fs.fileExists.bind(fs),
-      readFile: fs.readFile.bind(fs),
-      directoryExists: fs.directoryExists.bind(fs),
-      getSourceFile: (fileName) => {
-        const path = toPath(fileName);
-        const cached = sourceFileCache.get(path);
-        if (cached) {
-          return cached;
-        }
-        const content = fileName === "/node_modules/typescript/lib/lib.d.ts" ? minimalLibDts : fs.tryReadFile(fileName);
-        if (content === undefined) {
-          return undefined;
-        }
-
-        const sourceFile = ts.createSourceFile(
-          fileName,
-          content,
-          {
-            languageVersion: this.languageVersion,
-            impliedNodeFormat: this.getImpliedNodeFormatForFile(fileName),
-          },
-          /*setParentNodes*/ true,
-        );
-        sourceFileCache.set(path, sourceFile);
-        return sourceFile;
-      },
-      getDefaultLibFileName: () => "/node_modules/typescript/lib/lib.d.ts",
-      getCurrentDirectory: () => "/",
-      writeFile: () => {
-        throw new Error("Not implemented");
-      },
-      getCanonicalFileName,
-      useCaseSensitiveFileNames: () => false,
-      getNewLine: () => "\n",
-      trace: this.traceCollector.trace,
-      resolveModuleNameLiterals: (
-        moduleLiterals,
-        containingFile,
-        _redirectedReference,
-        options,
-        containingSourceFile,
-      ) => {
-        return moduleLiterals.map(
-          (literal) =>
-            this.resolveModuleName(
-              literal.text,
-              containingFile,
-              ts.getModeForUsageLocation(containingSourceFile, literal, this.compilerOptions),
-              options.noDtsResolution,
-            ).resolution,
-        );
-      },
-    };
+  getModeForUsageLocation(fileName: string, usage: { pos: number; end: number; text: string }) {
+    const program = this.getProgram([fileName], this.compilerOptions);
+    return program.getModeForUsageLocation(fileName, usage as any) as any;
   }
 
-  private getImpliedNodeFormatForFile(fileName: string): ts.ModuleKind.ESNext | ts.ModuleKind.CommonJS | undefined {
-    return ts.getImpliedNodeFormatForFile(
-      toPath(fileName),
-      this.normalModuleResolutionCache.getPackageJsonInfoCache(),
-      this.compilerHost,
-      this.compilerOptions,
-    );
-  }
-
-  private getPackageScopeForPath(fileName: string): ts.PackageJsonInfo | undefined {
-    return ts.getPackageScopeForPath(
-      fileName,
-      ts.getTemporaryModuleResolutionState(
-        // TODO: consider always using the node16 cache because package.json should be a hit
-        this.normalModuleResolutionCache.getPackageJsonInfoCache(),
-        this.compilerHost,
-        this.compilerOptions,
-      ),
-    );
+  getProgramForFile(fileName: string) {
+    return this.getProgram([fileName], this.compilerOptions);
   }
 }
 
-class TraceCollector {
-  private traces: string[] = [];
+function getScriptKind(fileName: string): ScriptKind {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".mts") || lower.endsWith(".ts") || lower.endsWith(".cts")) return ScriptKind.TS;
+  if (lower.endsWith(".tsx")) return ScriptKind.TSX;
+  if (lower.endsWith(".mjs") || lower.endsWith(".js") || lower.endsWith(".cjs")) return ScriptKind.JS;
+  if (lower.endsWith(".jsx")) return ScriptKind.JSX;
+  if (lower.endsWith(".json")) return ScriptKind.JSON;
+  return ScriptKind.TS;
+}
 
-  trace = (message: string) => {
-    this.traces.push(message);
-  };
-  read() {
-    const result = this.traces.slice();
-    this.clear();
-    return result;
-  }
-  clear() {
-    this.traces.length = 0;
+function getAnyExtensionFromPath(fileName: string): string | undefined {
+  const base = fileName.slice(fileName.lastIndexOf("/") + 1);
+  const idx = base.lastIndexOf(".");
+  if (idx <= 0) return undefined;
+  if (base.endsWith(".d.ts")) return ".d.ts";
+  if (base.endsWith(".d.mts")) return ".d.mts";
+  if (base.endsWith(".d.cts")) return ".d.cts";
+  return base.slice(idx);
+}
+
+function getImpliedModuleKindFromExtension(extension: string | undefined): ModuleKind["detectedKind"] | undefined {
+  switch (extension) {
+    case ".mts":
+    case ".mjs":
+    case ".d.mts":
+      return APIModuleKind.ESNext as unknown as ModuleKind["detectedKind"];
+    case ".cts":
+    case ".cjs":
+    case ".d.cts":
+      return APIModuleKind.CommonJS as unknown as ModuleKind["detectedKind"];
+    default:
+      return undefined;
   }
 }
 
-function programKey(rootNames: readonly string[], options: ts.CompilerOptions) {
-  return JSON.stringify([rootNames, Object.entries(options).sort(([k1], [k2]) => k1.localeCompare(k2))]);
+function getPackageJsonImpliedKind(fs: Package, fileName: string): ModuleKind["detectedKind"] {
+  return readPackageJsonType(fs, findPackageJson(fs, fileName)) === "module"
+    ? (APIModuleKind.ESNext as unknown as ModuleKind["detectedKind"])
+    : (APIModuleKind.CommonJS as unknown as ModuleKind["detectedKind"]);
+}
+
+function findPackageJson(fs: Package, fileName: string): string | undefined {
+  let dir = fileName.slice(0, fileName.lastIndexOf("/"));
+  while (dir) {
+    const candidate = dir + "/package.json";
+    if (fs.fileExists(candidate)) return candidate;
+    const parent = dir.slice(0, dir.lastIndexOf("/"));
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return undefined;
+}
+
+function readPackageJsonType(fs: Package, packageJsonPath: string | undefined): string | undefined {
+  if (!packageJsonPath) return undefined;
+  try {
+    const json = JSON.parse(fs.readFile(packageJsonPath));
+    return typeof json?.type === "string" ? json.type : undefined;
+  } catch {
+    return undefined;
+  }
 }

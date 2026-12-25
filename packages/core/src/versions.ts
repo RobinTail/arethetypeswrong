@@ -1,4 +1,4 @@
-import ts from "typescript";
+import { version as typescript } from "typescript";
 
 // @ts-ignore
 // This file is only accessible from Node, but the rest of the package
@@ -9,5 +9,5 @@ const packageJson = createRequire(import.meta.url)("../package.json");
 
 export const versions = {
   core: packageJson.version,
-  typescript: ts.version,
+  typescript,
 };
